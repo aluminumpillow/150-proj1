@@ -109,6 +109,32 @@ letrec many p =
           };
     };
 
+#[helper] reads zero or more p until terminator matches; consumes terminator, returns only p's values
+#used for statement lists ending at } or EOF so malformed statements keep their original errors
+#checks terminator first to allow empty lists, and rejects p if it succeeds without advancing
+letrec manyTill p terminator =
+  fn st =>
+    match terminator st {
+      Ok ending =>
+        Ok {value = [], state = ending.state};
+
+      Err terminatorError =>
+        match p st {
+          Err e =>
+            Err (fartherError terminatorError e);
+
+          Ok r =>
+            if r.state.index == st.index then
+              Err (errorAt st "repeated parser consumed no input")
+            else
+              match (manyTill p terminator) r.state {
+                Err e => Err e;
+                Ok rest =>
+                  Ok {value = r.value :: rest.value, state = rest.state};
+              };
+        };
+    };
+
 #[helper] one or more p
 let many1 p =
   andThen p (fn first =>
@@ -404,12 +430,19 @@ let functionTypeParser parseType =
       keepRight (symbol "=>")
         (mapP (fn ret => FunctionType params ret) parseType));
 
-#[helper] parses record types; the last semicolon is optional
+#[helper] parses record types; the last semicolon is optional after at least one field
+#an empty record type must be {}, so leave any semicolon for the closing-brace check to reject
 let recordTypeParser parseType =
   keepRight (symbol "{")
     (keepLeft
-      (andThen (sepBy (typeField parseType) (symbol ";")) (fn fields =>
-        keepRight (optional (symbol ";")) (pureP (RecordType fields))))
+      (andThen (sepBy (typeField parseType) (symbol ";"))
+        (fn fields =>
+          match fields {
+            [] => pureP (RecordType []);
+            _ =>
+              keepRight (optional (symbol ";"))
+                (pureP (RecordType fields));
+          }))
       (symbol "}"));
 
 #parses all supported types
@@ -565,10 +598,10 @@ letrec expressionParser st =
 
 #parsing statements and the whole program
 
-#[helper] parses statements inside { and }
+#[helper] parses statements inside { and }; manyTill consumes the closing brace
 let blockParser parseStatement =
   keepRight (symbol "{")
-    (keepLeft (many parseStatement) (symbol "}"));
+    (manyTill parseStatement (symbol "}"));
 
 #[helper] parses let declarations with an optional type but a required value
 let letStatement parseExpr =
@@ -624,9 +657,10 @@ letrec statementParser st =
   };
 
 #parses all statements, skips spaces/comments, then checks for extra input
+#only EOF ends the list; a failed statement keeps its error instead of ending repetition
 let programParser =
   keepRight skipSpace
-    (keepLeft (many statementParser)
+    (manyTill statementParser
       (keepRight skipSpace endOfInput));
 
 #main parser: source code -> AST, or ParseError if parsing fails

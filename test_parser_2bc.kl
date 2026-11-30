@@ -13,6 +13,12 @@ let failsParse source =
     Err ignored => true;
   };
 
+let failsParseAt source expectedIndex =
+  match parse source {
+    Ok ignored => false;
+    Err e => e.index == expectedIndex;
+  };
+
 let typeParsesAs source expected =
   match runParser (keepLeft typeParser endOfInput) source {
     Ok r => r.value == expected;
@@ -25,12 +31,34 @@ let exprParsesAs source expected =
     Err ignored => false;
   };
 
+let testManyTill: IO Unit =
+  do (bindIO) {
+    assert "manyTill keeps item order and consumes its terminator"
+      (match runParser (manyTill (orElse (charP "a") (charP "b")) (charP "!")) "aba!x" {
+        Ok r => r.value == ["a", "b", "a"] && r.state.index == 4;
+        Err _ => false;
+      });
+    assert "manyTill checks its terminator before reading an item"
+      (match runParser (manyTill (pureP unit) (charP "!")) "!x" {
+        Ok r => r.value == [] && r.state.index == 1;
+        Err _ => false;
+      });
+    assert "manyTill rejects an item parser that consumes nothing"
+      (match runParser (manyTill (pureP unit) (charP "!")) "x" {
+        Ok _ => false;
+        Err e => e.index == 0 && e.message == "repeated parser consumed no input";
+      });
+    outputLnIO "PASS: manyTill repetition"
+  };
+
 let testProgramGrammar: IO Unit =
   do (bindIO) {
     assert "empty input"
       (parsesAs "" []);
     assert "only whitespace and comments"
       (parsesAs " // comment\n\t// second" []);
+    assert "empty block with trailing comment"
+      (parsesAs "{ // empty\n } // done" [BlockStmt []]);
     assert "CR-only comment ends at line break"
       (parsesAs "// comment\rlet x = 1;"
         [LetStmt "x" None (NumberExpr 1.0)]);
@@ -166,7 +194,12 @@ let testExpressionGrammar: IO Unit =
 
 let testRejectedSyntax: IO Unit =
   do (bindIO) {
-    assert "incomplete declaration" (failsParse "let x = ;");
+    assert "incomplete declaration preserves expression error position"
+      (failsParseAt "let x = ;" 8);
+    assert "incomplete declaration inside a block preserves error position"
+      (failsParseAt "{ let x = ; }" 10);
+    assert "empty record type cannot contain a semicolon"
+      (failsParse "let r: {;} = {};");
     assert "no initializer" (failsParse "let x;");
     assert "no semicolon" (failsParse "let x = 1");
     assert "extra garbage after program" (failsParse "let x = 1; ???");
@@ -213,6 +246,7 @@ let testOfficialExamples: IO Unit =
 
 let main: IO Unit =
   do (bindIO) {
+    testManyTill;
     testProgramGrammar;
     testTypes;
     testExpressionGrammar;
