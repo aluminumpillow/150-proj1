@@ -6,6 +6,7 @@ CS 150 Project 1
 - RODRIGO, Karl Dominic L.
 - MATIAS, Gabriel Ian Carl A.
 - PERALTA, Juan Marco A. | 2023-15337
+- CENIDO, Dominic Miguel D. | 2023-06831
 
 MiniTS is a small imperative language with static types, mutable variables,
 functions, records, conditionals, and loops. This interpreter parses its source
