@@ -1,13 +1,3 @@
-let assert (label: String) (condition: Bool): IO Unit =
-  if condition then
-    pureIO unit
-  else
-    do (bindIO) {
-      outputLnIO (str_concat "❌ FAIL: " label);
-      exit 1
-    };
-
-
 # not :: Bool -> Bool
 let not b =
   if b then false else true;
@@ -38,6 +28,9 @@ letrec foldLeft combine initial xs =
       foldLeft combine (combine initial x) rest;
   };
 
+let reverse xs =
+  foldLeft (fn reversed x => x :: reversed) [] xs;
+
 let joinComma parts =
   letrec join xs =
     match xs {
@@ -55,18 +48,39 @@ letrec showType typ =
     NullType => "null";
 
     FunctionType params ret =>
-      let paramText = joinComma (map (fn param => showType param.typ) params) in
-      str_concat "(" (str_concat paramText (str_concat ") -> " (showType ret)));
+      let paramText = joinComma
+        (map (fn param => str_join [param.name, ": ", showType param.typ]) params)
+      in str_join ["(", paramText, ") => ", showType ret];
 
     RecordType fields =>
       let showField = fn field =>
-        str_concat field.name (str_concat ": " (showType field.typ))
+        str_join [field.name, ": ", showType field.typ, ";"]
       in
-      str_concat "{" (str_concat (joinComma (map showField fields)) "}");
+      match fields {
+        [] => "{}";
+        _ =>
+          str_join ["{ ", str_join (map (fn field => str_concat (showField field) " ") fields), "}"];
+      };
   };
 
-let typeMismatch expected actual =
-  let expectedText = str_concat "expected " (showType expected) in
-  let actualText = str_concat ", got " (showType actual) in
-  str_concat expectedText actualText;
+let showUnaryOp op =
+  match op {
+    NegOp => "-";
+    NotOp => "!";
+  };
 
+let showBinOp op =
+  match op {
+    AddOp => "+";
+    SubOp => "-";
+    MulOp => "*";
+    DivOp => "/";
+    EqOp => "===";
+    NeqOp => "!==";
+    LtOp => "<";
+    LeOp => "<=";
+    GtOp => ">";
+    GeOp => ">=";
+    AndOp => "&&";
+    OrOp => "||";
+  };

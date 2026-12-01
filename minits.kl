@@ -4,7 +4,7 @@ include "eval.kl";
 
 type Error
   = ParseFailure ParseError
-  | TypeFailure String
+  | TypeFailure TypeError
   | RuntimeFailure RuntimeError;
 
 # run ::  String -> Result Execution Error
@@ -24,9 +24,36 @@ let run source =
       };
   };
 
+# globalScope :: Env -> EnvScope (the outermost scope)
+letrec globalScope env =
+  match env {
+    [] => emptyEnvScope;
+    scope :: [] => scope;
+    _ :: rest => globalScope rest;
+  };
+
 # getGlobal :: Execution -> String -> Option Value
 let getGlobal execution name =
-  match lookupEnv name execution.env {
-    Err _ => None;
-    Ok loc => execution.store.mem loc;
+  match (globalScope execution.env) name {
+    None => None;
+    Some loc => execution.store.mem loc;
   };
+
+# showError :: Error -> String
+let showError err =
+  match err {
+    ParseFailure e => str_concat "Parse error at " (showParseError e);
+    TypeFailure e => str_concat "Type error: " (showTypeError e);
+    RuntimeFailure e => str_concat "Runtime error: " (showRuntimeError e);
+  };
+
+# showGlobals :: Execution -> String (declaration order, current store values)
+let showGlobals execution =
+  joinComma
+    (map
+      (fn name =>
+        match getGlobal execution name {
+          Some v => str_join [name, " = ", showValue v];
+          None => str_concat name " = ?";
+        })
+      execution.globalNames);

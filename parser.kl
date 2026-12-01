@@ -17,16 +17,21 @@ let isReserved name =
   containsString reservedWords name;
 
 #[helper] error type: where parsing failed and why
-type alias ParseError = {index: Int, message: String};
+type alias ParseError = {index: Int, line: Int, column: Int, message: String};
+
+# showParseError :: ParseError -> String
+let showParseError e =
+  str_join [int_to_string e.line, ":", int_to_string e.column, ": ", e.message];
 
 #[helper] starting state: whole source, index 0
-let initialState source = {src = source, index = 0};
+let initialState source = {src = source, index = 0, line = 1, column = 1};
 
 #[helper] runs parser p on a source string
 let runParser p source = p (initialState source);
 
 #[helper] builds an error at the current index
-let errorAt st message = {index = st.index, message = message};
+let errorAt st message =
+  {index = st.index, line = st.line, column = st.column, message = message};
 
 #[helper] succeeds with value without reading anything
 let pureP value =
@@ -71,8 +76,22 @@ let peekChar st =
   else
     None;
 
-#[helper] moves the index forward n characters
-let advance st n = { src = st.src, index = st.index + n };
+#[helper] moves forward n characters, counting CRLF as one line break
+letrec advance st n =
+  if n <= 0 then
+    st
+  else
+    let c = str_at st.src st.index in
+    let followsCR =
+      if st.index > 0 then str_at st.src (st.index - 1) == "\r" else false
+    in
+    let nextLine =
+      if c == "\r" || (c == "\n" && not followsCR) then st.line + 1 else st.line
+    in
+    let nextColumn = if c == "\r" || c == "\n" then 1 else st.column + 1 in
+      advance
+        {src = st.src, index = st.index + 1, line = nextLine, column = nextColumn}
+        (n - 1);
 
 #[helper] reads one character if test accepts it
 let satisfy test label =
@@ -163,7 +182,7 @@ let isSpaceChar c =
 let text lit =
   fn st =>
     let n = str_len lit in
-    let err = Err (errorAt st (str_concat "expected \"" (str_concat lit "\""))) in
+    let err = Err (errorAt st (str_join ["expected '", lit, "'"])) in
     if st.index + n > str_len st.src then
       err
     else if str_slice st.src st.index (st.index + n) == lit then

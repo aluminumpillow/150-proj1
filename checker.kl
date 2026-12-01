@@ -1,4 +1,54 @@
-// removed inclusion of syntax and common since it will be included during testing
+# Type errors retain the name, operator, and types needed by the formatter.
+type TypeError
+  = UnboundVariable String
+  | DuplicateDeclaration String
+  | DuplicateField String
+  | DuplicateParameter String
+  | AnnotationMismatch String Type Type
+  | AssignmentMismatch String Type Type
+  | ReturnTypeMismatch Type Type
+  | InvalidOperand String Type
+  | InvalidOperands String Type Type
+  | NonBooleanCondition Type
+  | NotAFunction Type
+  | ArityMismatch Int Int
+  | ArgumentMismatch Int Type Type
+  | NotARecord Type
+  | MissingField String Type
+  | InvalidTypeEnvironment;
+
+# showTypeError :: TypeError -> String
+let showTypeError e =
+  match e {
+    UnboundVariable x => str_concat "unbound variable " x;
+    DuplicateDeclaration x => str_join ["'", x, "' is already declared in this scope"];
+    DuplicateField f => str_join ["duplicate field '", f, "'"];
+    DuplicateParameter p => str_join ["duplicate parameter '", p, "'"];
+    AnnotationMismatch x expected actual =>
+      str_join ["'", x, "' is annotated ", showType expected,
+                " but its initializer has type ", showType actual];
+    AssignmentMismatch x expected actual =>
+      str_join ["cannot assign a value of type ", showType actual, " to '", x,
+                "' of type ", showType expected];
+    ReturnTypeMismatch expected actual =>
+      str_join ["function body has type ", showType actual,
+                " but the declared return type is ", showType expected];
+    InvalidOperand op t =>
+      str_join ["operator ", op, " cannot be applied to ", showType t];
+    InvalidOperands op left right =>
+      str_join ["operator ", op, " cannot be applied to ", showType left,
+                " and ", showType right];
+    NonBooleanCondition t => str_concat "condition must be boolean, not " (showType t);
+    NotAFunction t => str_concat "cannot call a value of type " (showType t);
+    ArityMismatch expected actual =>
+      str_join ["expected ", int_to_string expected, " argument(s) but got ", int_to_string actual];
+    ArgumentMismatch i expected actual =>
+      str_join ["argument ", int_to_string i, " should have type ", showType expected,
+                " but has type ", showType actual];
+    NotARecord t => str_concat "field access on a non-record type " (showType t);
+    MissingField f t => str_join ["type ", showType t, " has no field '", f, "'"];
+    InvalidTypeEnvironment => "type environment has no current scope";
+  };
 
 # inArr :: a -> [a] -> Bool
 letrec inArr elem arr =
@@ -11,6 +61,16 @@ letrec inArr elem arr =
       if f == elem then true else inArr elem rest;
     
   };
+
+# firstDuplicate :: [String] -> Option String
+let firstDuplicate names =
+  letrec find remaining seen =
+    match remaining {
+      [] => None;
+      name :: rest =>
+        if inArr name seen then Some name else find rest (name :: seen);
+    }
+  in find names [];
 
 # allUnique :: [{name: String, typ: Type}] -> [String] -> Bool
 letrec allUnique records curr =
@@ -131,7 +191,7 @@ let initialTypeEnv = [emptyScope];
 letrec lookup name typeEnv =
   match typeEnv {
     [] =>
-      Err (str_concat "unbound variable: " name);
+      Err (UnboundVariable name);
 
     scope :: rest =>
       match scope name {
@@ -162,18 +222,19 @@ letrec validateType typ =
     StringType => Ok unit;
     NullType => Ok unit;
     FunctionType params retType =>
-      if not (allUnique params []) then
-        Err "duplicate function type parameter name"
-      else
-        match validateTypes (map (fn param => param.typ) params) {
-          Ok _ => validateType retType;
-          Err err => Err err;
-        };
+      match firstDuplicate (map (fn param => param.name) params) {
+        Some name => Err (DuplicateParameter name);
+        None =>
+          match validateTypes (map (fn param => param.typ) params) {
+            Ok _ => validateType retType;
+            Err err => Err err;
+          };
+      };
     RecordType fieldTypes =>
-      if not (allUnique fieldTypes []) then
-        Err "duplicate record field names"
-      else
-        validateTypes (map (fn field => field.typ) fieldTypes);
+      match firstDuplicate (map (fn field => field.name) fieldTypes) {
+        Some name => Err (DuplicateField name);
+        None => validateTypes (map (fn field => field.typ) fieldTypes);
+      };
   };
 
 
@@ -197,9 +258,6 @@ letrec checkExpr expr typeEnv =
     VarExpr name =>
       lookup name typeEnv;
 
-    VarExpr name =>
-      lookup name typeEnv;
-
     AssignExpr name e =>
       match checkExpr e typeEnv {
         Ok typExpr =>
@@ -208,7 +266,7 @@ letrec checkExpr expr typeEnv =
               if typeEquals typVar typExpr then
                 Ok typVar
               else
-                Err "assignment type mismatch";
+                Err (AssignmentMismatch name typVar typExpr);
     
             Err err =>
               Err err;
@@ -227,8 +285,7 @@ letrec checkExpr expr typeEnv =
             NotOp, BoolType =>
               Ok BoolType;
             _,_ =>
-              Err "bad operand type for unary operator";
-              // maybe str_concat with what unary operator it erred on, just add more cases 
+              Err (InvalidOperand (showUnaryOp op) typ);
           };
 
         Err err => 
@@ -256,7 +313,7 @@ letrec checkExpr expr typeEnv =
                 GeOp => Ok BoolType; // T-Compare
                 EqOp => Ok BoolType; // T-Equal
                 NeqOp => Ok BoolType; // T-Equal
-                _ => Err "unsupported binary operator for operand types";
+                _ => Err (InvalidOperands (showBinOp op) leftType rightType);
               };
             
             StringType, StringType =>
@@ -265,7 +322,7 @@ letrec checkExpr expr typeEnv =
               AddOp => Ok StringType; // T-Concat
               EqOp => Ok BoolType; // T-Equal
               NeqOp => Ok BoolType; // T-Equal
-              _ => Err "unsupported binary operator for operand types";
+              _ => Err (InvalidOperands (showBinOp op) leftType rightType);
               };
               
             BoolType, BoolType =>
@@ -274,18 +331,18 @@ letrec checkExpr expr typeEnv =
                 OrOp => Ok BoolType; // T-Logic
                 EqOp => Ok BoolType; // T-Equal
                 NeqOp => Ok BoolType; // T-Equal
-                _ => Err "unsupported binary operator for operand types";
+                _ => Err (InvalidOperands (showBinOp op) leftType rightType);
               };
               
             NullType, NullType =>
               match op {
                 EqOp => Ok BoolType; // T-Equal
                 NeqOp => Ok BoolType; // T-Equal
-                _ => Err "unsupported binary operator for operand types";
+                _ => Err (InvalidOperands (showBinOp op) leftType rightType);
               };
 
             _,_ =>
-              Err "bad operand types for binary operator";
+              Err (InvalidOperands (showBinOp op) leftType rightType);
              
          };
           
@@ -295,11 +352,7 @@ letrec checkExpr expr typeEnv =
       };
 
     FnExpr params returnType body =>
-      // uniqueness check on params
-      if not (allUnique params []) then
-        Err "duplicate parameter names"
-      else
-        let fnType = FunctionType params returnType in
+      let fnType = FunctionType params returnType in
         // recursively check params using validateType
         match validateType fnType {
           Err err => Err err;
@@ -312,7 +365,7 @@ letrec checkExpr expr typeEnv =
                 if typeEquals returnType actualBodyType then
                   Ok fnType
                 else
-                  Err (typeMismatch returnType actualBodyType);
+                  Err (ReturnTypeMismatch returnType actualBodyType);
               Err err => Err err;
             };
         };
@@ -322,10 +375,10 @@ letrec checkExpr expr typeEnv =
         Err err => Err err;
     
         Ok (FunctionType params returnType) =>
-          let arityError = "number of arguments do not match number of parameters" in
+          let arityError = ArityMismatch (length params) (length arguments) in
           // checks all expressions in arguments if their resulting type matches expected types
           # checkArgs :: [Expr] -> [{name: String, typ: Type}] -> Result Type TypeError
-          letrec checkArgs args params =
+          letrec checkArgs args params position =
             match args, params {
               [], [] =>
                 Ok returnType;
@@ -336,9 +389,9 @@ letrec checkExpr expr typeEnv =
     
                   Ok actual =>
                     if typeEquals actual expected.typ then
-                      checkArgs restArgs restParams
+                      checkArgs restArgs restParams (position + 1)
                     else
-                      Err (typeMismatch expected.typ actual);
+                      Err (ArgumentMismatch position expected.typ actual);
                 };
     
               _, _ => Err arityError;
@@ -347,15 +400,15 @@ letrec checkExpr expr typeEnv =
             if length arguments != length params then
               Err arityError
             else
-              checkArgs arguments params;
+              checkArgs arguments params 1;
       
-        Ok _ => Err "application requires a function";
+        Ok typ => Err (NotAFunction typ);
       };
 
     RecordExpr fields =>
-      if not (allUnique fields []) then
-        Err "duplicate record field names"
-      else
+      match firstDuplicate (map (fn field => field.name) fields) {
+        Some name => Err (DuplicateField name);
+        None =>
         // getting the type of each expr in fields while reconstructing the list in that order
         # getTypedFields :: [{name: String, expr: Expr}] -> Result ([{name: String, type: Type}]) TypeError
         letrec getTypedFields fields =
@@ -379,6 +432,7 @@ letrec checkExpr expr typeEnv =
             Ok typedFields => Ok (RecordType typedFields);
             Err err => Err err; 
           };
+      };
 
     FieldExpr expr targetFieldName =>
       match checkExpr expr typeEnv {
@@ -388,7 +442,7 @@ letrec checkExpr expr typeEnv =
           letrec findField fields =
             match fields {
               [] =>
-                Err (str_concat "record has no field named " targetFieldName);
+                Err (MissingField targetFieldName (RecordType typedFields));
     
               field :: rest =>
                 if field.name == targetFieldName then
@@ -398,14 +452,13 @@ letrec checkExpr expr typeEnv =
             }
           in findField typedFields;
     
-        Ok _ =>
-          Err "accessing field on a non-record";
+        Ok typ =>
+          Err (NotARecord typ);
     
         Err err =>
           Err err;
       };
     
-    _ => Err "invalid constructor type"; 
   };
 
 # checkStmt :: Stmt -> TypeEnv -> Result TypeEnv TypeError
@@ -431,12 +484,12 @@ letrec checkStmt stmt typeEnv =
       match checkExpr expr typeEnv {
         Ok actual =>
           match typeEnv {
-            [] => Err "type environment has no current scope";
+            [] => Err InvalidTypeEnvironment;
     
             innerScope :: outerScopes =>
               match innerScope name {
                 Some _ =>
-                  Err (str_concat "duplicate declaration: " name);
+                  Err (DuplicateDeclaration name);
     
                 None =>
                   let newScope = extendScope innerScope name actual in
@@ -449,7 +502,7 @@ letrec checkStmt stmt typeEnv =
                           if typeEquals actual expected then
                             Ok newEnv
                           else
-                            Err (typeMismatch expected actual);
+                            Err (AnnotationMismatch name expected actual);
                         Err err => Err err;
                       };
                   };
@@ -474,7 +527,7 @@ letrec checkStmt stmt typeEnv =
       match checkExpr expr typeEnv {
         Ok actual =>
           if not (typeEquals BoolType actual) then
-            Err (typeMismatch BoolType actual)
+            Err (NonBooleanCondition actual)
           else
             match checkStmt (BlockStmt thenBlock) typeEnv {
               Ok _ =>
@@ -497,7 +550,7 @@ letrec checkStmt stmt typeEnv =
       match checkExpr expr typeEnv {
       Ok actual =>
         if not (typeEquals BoolType actual) then
-          Err (typeMismatch BoolType actual)
+          Err (NonBooleanCondition actual)
         else
           match checkStmt (BlockStmt block) typeEnv {
             Ok _ => Ok typeEnv;
@@ -507,7 +560,6 @@ letrec checkStmt stmt typeEnv =
         Err err;
       };
 
-    _ => Err "invalid statement type";
   };
 
 # checkProgram :: Program -> Result Unit TypeError
@@ -528,5 +580,3 @@ let checkProgram program =
     Ok _ => Ok unit;
     Err err => Err err;
     };
-
-let main = pureIO unit;

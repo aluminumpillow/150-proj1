@@ -1,5 +1,3 @@
-// removed inclusion of syntax and common since it will be included during testing
-
 type alias Location = Int;
 
 type alias EnvScope = String -> (Option Location);
@@ -20,10 +18,59 @@ type alias Store = {
 
 type alias Execution = {
   env: Env,
-  store: Store
+  store: Store,
+  globalNames: [String]
 };
 
-type alias RuntimeError = String;
+type RuntimeError
+  = DivisionByZero
+  | InvalidRuntimeOperation String;
+
+# showRuntimeError :: RuntimeError -> String
+let showRuntimeError e =
+  match e {
+    DivisionByZero => "division by zero";
+    InvalidRuntimeOperation message => message;
+  };
+
+# showValue :: Value -> String
+letrec showValue value =
+  match value {
+    NumberVal n =>
+      let text = float_to_string n in
+      let size = str_len text in
+        if size < 2 then
+          text
+        else if str_slice text (size - 2) size == ".0" then
+          str_slice text 0 (size - 2)
+        else
+          text;
+    BoolVal b => if b then "true" else "false";
+    StringVal s =>
+      letrec escape index =
+        if index >= str_len s then
+          ""
+        else
+          let c = str_at s index in
+          let encoded =
+            if c == "\"" then "\\\""
+            else if c == "\\" then "\\\\"
+            else if c == "\n" then "\\n"
+            else if c == "\r" then "\\r"
+            else if c == "\t" then "\\t"
+            else c
+          in str_concat encoded (escape (index + 1))
+      in str_join ["\"", escape 0, "\""];
+    NullVal => "null";
+    RecordVal fields =>
+      match fields {
+        [] => "{}";
+        _ =>
+          str_join ["{ ", joinComma
+            (map (fn field => str_join [field.name, ": ", showValue field.val]) fields), " }"];
+      };
+    ClosureVal _ _ _ => "<function>";
+  };
 
 # emptyEnvScope : EnvScope
 let emptyEnvScope =
@@ -55,7 +102,7 @@ let bindEnvLocal name loc env =
 letrec lookupEnv name env =
   match env {
     [] =>
-      Err (str_concat "unbound variable: " name);
+      Err (InvalidRuntimeOperation (str_concat "unbound variable: " name));
 
     scope :: rest =>
       match scope name {
@@ -90,7 +137,7 @@ let alloc val store =
 let lookupStore loc store =
   match store.mem loc {
     Some val => Ok val;
-    None => Err "unallocated store location";
+    None => Err (InvalidRuntimeOperation "unallocated store location");
   };
 
 let updateStore loc val store =
@@ -116,12 +163,12 @@ let applyUnOp op v =
     NegOp =>
       match v {
         NumberVal n => Ok (NumberVal (0.0 -. n));
-        _ => Err "invalid operand for -";
+        _ => Err (InvalidRuntimeOperation "invalid operand for -");
       };
     NotOp =>
       match v {
         BoolVal b => Ok (BoolVal (not b));
-        _ => Err "invalid operand for !";
+        _ => Err (InvalidRuntimeOperation "invalid operand for !");
       };
   };
 
@@ -131,19 +178,19 @@ let numOp f v1 v2 =
     NumberVal a =>
       match v2 {
         NumberVal b => Ok (f a b);
-        _ => Err "invalid operands: expected numbers";
+        _ => Err (InvalidRuntimeOperation "invalid operands: expected numbers");
       };
-    _ => Err "invalid operands: expected numbers";
+    _ => Err (InvalidRuntimeOperation "invalid operands: expected numbers");
   };
 
 # primEq : Value -> Value -> Result Bool RuntimeError
 let primEq v1 v2 =
   match v1 {
-    NumberVal a => match v2 { NumberVal b => Ok (a == b); _ => Err "invalid equality"; };
-    BoolVal a   => match v2 { BoolVal b   => Ok (a == b); _ => Err "invalid equality"; };
-    StringVal a => match v2 { StringVal b => Ok (a == b); _ => Err "invalid equality"; };
-    NullVal     => match v2 { NullVal     => Ok true;     _ => Err "invalid equality"; };
-    _ => Err "invalid equality";
+    NumberVal a => match v2 { NumberVal b => Ok (a == b); _ => Err (InvalidRuntimeOperation "invalid equality"); };
+    BoolVal a   => match v2 { BoolVal b   => Ok (a == b); _ => Err (InvalidRuntimeOperation "invalid equality"); };
+    StringVal a => match v2 { StringVal b => Ok (a == b); _ => Err (InvalidRuntimeOperation "invalid equality"); };
+    NullVal     => match v2 { NullVal     => Ok true;     _ => Err (InvalidRuntimeOperation "invalid equality"); };
+    _ => Err (InvalidRuntimeOperation "invalid equality");
   };
 
 # applyBinOp : BinOp -> Value -> Value -> Result Value RuntimeError
@@ -154,7 +201,7 @@ let applyBinOp op v1 v2 =
         StringVal a =>
           match v2 {
             StringVal b => Ok (StringVal (str_concat a b));
-            _ => Err "invalid operands for +";
+            _ => Err (InvalidRuntimeOperation "invalid operands for +");
           };
         _ => numOp (fn a b => NumberVal (a +. b)) v1 v2;
       };
@@ -166,12 +213,12 @@ let applyBinOp op v1 v2 =
           match v2 {
             NumberVal b =>
               if b == 0.0 then
-                Err "division by zero"
+                Err DivisionByZero
               else
                 numOp (fn a b => NumberVal (a /. b)) v1 v2;
-            _ => Err "invalid operands for /";
+            _ => Err (InvalidRuntimeOperation "invalid operands for /");
           };
-        _ => Err "invalid operands for /";
+        _ => Err (InvalidRuntimeOperation "invalid operands for /");
       };
     LtOp => numOp (fn a b => BoolVal (a <. b))  v1 v2;
     LeOp => numOp (fn a b => BoolVal (a <=. b)) v1 v2;
@@ -187,7 +234,7 @@ let applyBinOp op v1 v2 =
         Ok b => Ok (BoolVal (not b));
         Err err => Err err;
       };
-    _ => Err "not a strict operator";
+    _ => Err (InvalidRuntimeOperation "not a strict operator");
   };
 
 # helper functions for 4e.
@@ -197,12 +244,12 @@ letrec bindParams params args env store =
     [] =>
       match args {
         [] => Ok { env = env, store = store };
-        _ => Err "too many arguments in function call";
+        _ => Err (InvalidRuntimeOperation "too many arguments in function call");
       };
 
     x :: restParams =>
       match args {
-        [] => Err "too few arguments in function call";
+        [] => Err (InvalidRuntimeOperation "too few arguments in function call");
         v :: restArgs =>
           let allocated = alloc v store in
           let nextEnv = bindEnvLocal x allocated.loc env in
@@ -214,7 +261,7 @@ letrec bindParams params args env store =
 letrec lookupField fieldName fields =
   match fields {
     [] =>
-      Err (str_concat "unknown record field: " fieldName);
+      Err (InvalidRuntimeOperation (str_concat "unknown record field: " fieldName));
 
     f :: rest =>
       if f.name == fieldName then
@@ -345,10 +392,10 @@ letrec evalExpr expr env store =
                        match r2.val {
                          BoolVal b =>
                            Ok {val = BoolVal b, store = r2.store};
-                           _ => Err "right operand of && must be a boolean";
+                           _ => Err (InvalidRuntimeOperation "right operand of && must be a boolean");
                        };
                   };
-                  _ => Err "left operand of && must be a boolean";
+                  _ => Err (InvalidRuntimeOperation "left operand of && must be a boolean");
               };
           };
         OrOp => 
@@ -368,10 +415,10 @@ letrec evalExpr expr env store =
                        match r2.val {
                          BoolVal b =>
                            Ok {val = BoolVal b, store = r2.store};
-                         _ => Err "right operand of || must be a boolean";
+                         _ => Err (InvalidRuntimeOperation "right operand of || must be a boolean");
                        };
                   };
-                  _ => Err "left operand of || must be a boolean";
+                  _ => Err (InvalidRuntimeOperation "left operand of || must be a boolean");
               };
           };
         _ =>
@@ -405,9 +452,9 @@ letrec evalExpr expr env store =
             ClosureVal paramNames body closureEnv =>
               // arity check before arugment evaluation
               if length args < length paramNames then
-                Err "too few arguments in function call"
+                Err (InvalidRuntimeOperation "too few arguments in function call")
               else if length args > length paramNames then
-                Err "too many arguments in function call"
+                Err (InvalidRuntimeOperation "too many arguments in function call")
               else
                 match (evalExprList args r0.store) {
                   Err err => Err err;
@@ -420,7 +467,7 @@ letrec evalExpr expr env store =
                 };
 
             _ =>
-              Err "attempted to call a non-function";
+              Err (InvalidRuntimeOperation "attempted to call a non-function");
           };
       };
 
@@ -448,7 +495,7 @@ letrec evalExpr expr env store =
               };
 
             _ =>
-              Err "field access on a non-record";
+              Err (InvalidRuntimeOperation "field access on a non-record");
           };
       };
   };
@@ -475,11 +522,11 @@ letrec execStmt stmt env store =
     match stmt {
       LetStmt name _ expr =>
         match env {
-          [] => Err "runtime environment has no current scope";
+          [] => Err (InvalidRuntimeOperation "runtime environment has no current scope");
           innerScope :: outerScopes =>
             match innerScope name {
               Some _ =>
-                Err (str_concat "duplicate declaration: " name);
+                Err (InvalidRuntimeOperation (str_concat "duplicate declaration: " name));
               None =>
                 match evalExpr expr env store {
                   Err err => Err err;
@@ -527,7 +574,7 @@ letrec execStmt stmt env store =
                     None => Ok ({env = env, store = valStore.store}); // if no else branch exists, just return the evaluated store
                   };
                   
-              _ => Err "if conditional expression is not boolean"; 
+              _ => Err (InvalidRuntimeOperation "if conditional expression is not boolean");
             };
         };
 
@@ -548,15 +595,23 @@ letrec execStmt stmt env store =
                 else
                   Ok ({env = env, store = valStore.store});
                 
-              _ => Err "while conditional expression is not boolean"; 
+              _ => Err (InvalidRuntimeOperation "while conditional expression is not boolean");
             }; 
         };
       
-      _ => Err "invalid statement expression";
+      _ => Err (InvalidRuntimeOperation "invalid statement expression");
     };
 
 # execProgram :: Program -> Result Execution RuntimeError
 letrec execProgram program =
+  # Collect only declarations in the outermost statement list, in source order.
+  letrec topLevelNames stmts =
+    match stmts {
+      [] => [];
+      LetStmt name _ _ :: rest => name :: topLevelNames rest;
+      _ :: rest => topLevelNames rest;
+    }
+  in
   letrec execStmts stmts env store =
     match stmts {
       [] => Ok ({env = env, store = store});
@@ -572,8 +627,10 @@ letrec execProgram program =
   in
     match execStmts program initialEnv emptyStore {
       Err err => Err err;
-      Ok envStore => Ok envStore;
+      Ok envStore =>
+        Ok {
+          env = envStore.env,
+          store = envStore.store,
+          globalNames = topLevelNames program
+        };
     };
-  
-    
-let main = pureIO unit;
